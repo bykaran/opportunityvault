@@ -182,3 +182,5 @@ create policy "Users manage own opportunity tags" on public.opportunity_tags for
     and exists (select 1 from public.tags t where t.id = tag_id and t.user_id = auth.uid())
   );
 
+
+-- After running this file, also run supabase/003_grants_and_triggers.sql (table privileges, updated_at triggers, account deletion).

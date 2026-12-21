@@ -64,3 +64,18 @@ A GitHub account can have many Pages sites: one user site (`USERNAME.github.io`)
 ## Free-tier note
 
 Supabase and Cloudflare Pages have free tiers with quotas and possible inactivity pauses. Check current provider terms before relying on them for production data.
+
+## Setup order (cloud mode)
+
+1. Supabase SQL Editor: run `supabase/schema.sql`, then `supabase/003_grants_and_triggers.sql` (fixes `403` errors: it grants table privileges to signed-in users, adds `updated_at` triggers and the `delete_my_account()` function).
+2. Deploy the URL importer: `supabase functions deploy extract-url` (or paste `supabase/functions/extract-url/index.ts` into Dashboard → Edge Functions). Keep JWT verification on. After editing `shared/extract-core.mjs` run `npm run build:shared`.
+3. Add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` as repository secrets (never the `service_role` key).
+4. Push to `main`; GitHub Actions publishes the site.
+
+## Chrome extension
+
+Open `chrome://extensions`, enable Developer mode, **Load unpacked**, pick the `extension/` folder. In its options enter the app URL, Supabase URL and anon key, then sign in from the popup. It uses only `activeTab`, `scripting` and `storage`.
+
+## Tests
+
+`npm test` runs the extractor tests. Not yet built: AI extraction, email reminders, calendar sync, Google sign-in, Firefox, bulk edit, document storage.

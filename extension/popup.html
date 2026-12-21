@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="popup.css"></head><body>
+<h1>OpportunityVault</h1><div id="msg"></div>
+<form id="login" hidden><input id="em" type="email" placeholder="Email" required><input id="pw" type="password" placeholder="Password" required><button>Sign in</button></form>
+<form id="save" hidden>
+<label>Title<input id="title"></label><label>Institution<input id="institution"></label>
+<label>Category<select id="category"></select></label>
+<label>Deadline<select id="dtype"><option value="fixed">Fixed</option><option value="rolling">Rolling</option><option value="none">None</option><option value="unknown">Unknown</option></select></label>
+<label id="dwrap">Deadline date<input id="deadline" type="date"></label>
+<label>Country<input id="country"></label><label>City<input id="city"></label>
+<label>Collection<select id="collection"><option value="">None</option></select></label>
+<label>Tags (comma separated)<input id="tags"></label>
+<button id="btn">Save to vault</button></form>
+<p class="foot"><a href="#" id="open">Open vault</a> · <a href="#" id="out">Sign out</a> · <a href="#" id="opt">Settings</a></p>
+<script type="module" src="popup.js"></script></body></html>
