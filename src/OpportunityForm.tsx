@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Loader2, Sparkles } from 'lucide-react';
+import { Link2, Loader2, Sparkles } from 'lucide-react';
 import { CATEGORIES, DEADLINE_TYPES, STATUSES, blankOpportunity, type Opportunity } from './lib';
 import { Banner, Modal } from './ui';
 import { friendlyError } from './store';
@@ -24,12 +24,13 @@ export default function OpportunityForm({ vault, initial, presetCollection, onCl
   const [busy, setBusy] = useState(false);
   const set = <K extends keyof Opportunity>(k: K, v: Opportunity[K]) => setO(p => ({ ...p, [k]: v }));
 
-  const doImport = async () => {
+  const [imported, setImported] = useState(false); const [aiDone, setAiDone] = useState(false);
+  const doImport = async (ai = false) => {
     if (!url.trim()) return;
-    const dup = vault.findDuplicate(url);
+    const dup = ai ? undefined : vault.findDuplicate(url);
     if (dup) { setMsg({ tone: 'warn', text: `You already saved this link: "${dup.title}".`, dupId: dup.id }); return; }
     setImporting(true); setMsg(null);
-    const r = await vault.importUrl(url.trim());
+    const r = await vault.importUrl(url.trim(), ai);
     setImporting(false);
     if (!r.ok) { setMsg({ tone: 'warn', text: r.error }); setO(p => ({ ...p, source_url: url.trim() })); return; }
     const f = r.result.fields as Partial<Opportunity>;
@@ -39,9 +40,12 @@ export default function OpportunityForm({ vault, initial, presetCollection, onCl
       for (const [k, v] of Object.entries(f)) if (v) (next as Record<string, unknown>)[k] = v;
       return next;
     });
-    setLow(Object.keys(conf).filter(k => conf[k] < 0.6));
+    const how = (r.result.method ?? {}) as Record<string, string>;
+    setLow(Object.keys(conf).filter(k => conf[k] < 0.6 || how[k] === 'ai'));
+    setImported(true); if (r.result.ai_used) setAiDone(true);
     const missing = r.result.missing?.length ?? 0;
-    setMsg({ tone: missing ? 'warn' : 'ok', text: missing ? `Imported what we could find. Please check the highlighted fields and fill in: ${r.result.missing.join(', ')}.` : 'Imported. Review the details below, then save.' });
+    const aiNote = r.result.ai_used ? ` AI filled ${r.result.ai_fields?.length ?? 0} field(s) (highlighted; please verify)${typeof r.result.ai_remaining === 'number' ? `, ${r.result.ai_remaining} free AI imports left today` : ''}.` : r.result.ai_error ? ` ${r.result.ai_error}` : '';
+    setMsg({ tone: missing || r.result.ai_error ? 'warn' : 'ok', text: (missing ? `Imported what we could find. Please check the highlighted fields and fill in: ${r.result.missing.join(', ')}.` : 'Imported. Review the details below, then save.') + aiNote });
   };
 
   const save = async () => {
@@ -64,7 +68,8 @@ export default function OpportunityForm({ vault, initial, presetCollection, onCl
           <label htmlFor="imp">Import from a link</label>
           <div className="inline">
             <input id="imp" className="input" placeholder="https://university.edu/jobs/phd-position" value={url} onChange={e => setUrl(e.target.value)} onKeyDown={e => e.key === 'Enter' && doImport()} />
-            <button className="secondary-button" onClick={doImport} disabled={importing || !url.trim()}>{importing ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />} Import</button>
+            <button className="secondary-button" onClick={() => doImport()} disabled={importing || !url.trim()}>{importing ? <Loader2 size={14} className="spin" /> : <Link2 size={14} />} Import</button>
+            {imported && !aiDone && <button className="secondary-button" onClick={() => doImport(true)} disabled={importing} title="Uses a limited number of free AI imports per day"><Sparkles size={14} /> Improve with AI</button>}
           </div>
         </div>
       )}

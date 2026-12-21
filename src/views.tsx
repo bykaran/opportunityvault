@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Archive, ArrowLeft, Bell, Calendar, ExternalLink, LayoutGrid, List, Mail, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { CATEGORIES, PIPELINE, STATUSES, deadlineInfo, fmtDate, fmtDateTime, isUpcoming, placeOf, type Opportunity } from './lib';
-import { CategoryChip, DeadlineChip, Empty, Banner, StatusChip, go } from './ui';
+import { CategoryChip, DeadlineChip, Empty, Banner, StatusChip, go, safeHref } from './ui';
 import { exportCsv, exportJson } from './exporter';
 import { friendlyError } from './store';
 import type { Vault } from './vault';
@@ -40,10 +40,25 @@ const PAGE = 20;
 export function Library({ v, collectionId, onAdd }: { v: Vault; collectionId?: string; onAdd: () => void }) {
   const [q, setQ] = useState(''); const [cat, setCat] = useState(''); const [country, setCountry] = useState(''); const [status, setStatus] = useState('');
   const [col, setCol] = useState(collectionId ?? ''); const [sort, setSort] = useState('saved'); const [showArchived, setShowArchived] = useState(false);
-  const [view, setView] = useState<'list' | 'cards'>(() => (localStorage.getItem('ov-view') as 'list' | 'cards') || 'list'); const [page, setPage] = useState(0);
+  const [view, setView] = useState<'list' | 'cards'>(() => (localStorage.getItem('ov-view') as 'list' | 'cards') || 'list');
   const activeCol = collectionId ?? col;
   const countries = useMemo(() => [...new Set(v.db.opportunities.map(o => o.country).filter(Boolean))].sort(), [v.db.opportunities]);
-  const rows = useMemo(() => {
+  const [page, setPage] = useState(0);
+  const server = v.hasSupabase;
+  const [dq, setDq] = useState('');
+  const [srv, setSrv] = useState<{ rows: Opportunity[]; total: number }>({ rows: [], total: 0 });
+  const [srvLoading, setSrvLoading] = useState(server); const [srvErr, setSrvErr] = useState('');
+  useEffect(() => { const t = setTimeout(() => setDq(q), 300); return () => clearTimeout(t); }, [q]);
+  useEffect(() => { setPage(0); }, [dq, cat, country, status, activeCol, sort, showArchived]);
+  useEffect(() => {
+    if (!server) return;
+    let alive = true; setSrvLoading(true);
+    v.library({ q: dq, category: cat, country, status, collectionId: activeCol, sort, showArchived, page, size: PAGE })
+      .then(r => { if (alive) { setSrv(r); setSrvErr(''); } }).catch(e => { if (alive) setSrvErr(friendlyError(e)); }).finally(() => { if (alive) setSrvLoading(false); });
+    return () => { alive = false; };
+  }, [server, v.library, dq, cat, country, status, activeCol, sort, showArchived, page, v.db.opportunities, v.db.opportunity_collections, v.db.opportunity_tags]);
+  const localRows = useMemo(() => {
+    if (server) return [];
     const s = q.trim().toLowerCase();
     const list = v.db.opportunities.filter(o => {
       if (!showArchived && o.archived_at) return false;
@@ -53,30 +68,33 @@ export function Library({ v, collectionId, onAdd }: { v: Vault; collectionId?: s
       return `${o.title} ${o.institution} ${o.department} ${o.location} ${o.research_area} ${o.description} ${tagsOf(v, o.id).join(' ')}`.toLowerCase().includes(s);
     });
     return list.sort((a, b) => sort === 'deadline' ? deadlineInfo(a).sortKey - deadlineInfo(b).sortKey : sort === 'title' ? a.title.localeCompare(b.title) : b.created_at.localeCompare(a.created_at));
-  }, [v, q, cat, country, status, activeCol, sort, showArchived]);
-  const pages = Math.max(1, Math.ceil(rows.length / PAGE)); const cur = Math.min(page, pages - 1); const shown = rows.slice(cur * PAGE, cur * PAGE + PAGE);
+  }, [server, v, q, cat, country, status, activeCol, sort, showArchived]);
+  const total = server ? srv.total : localRows.length;
+  const rows = server ? srv.rows : localRows;
+  const pages = Math.max(1, Math.ceil(total / PAGE)); const cur = Math.min(page, pages - 1); const shown = server ? srv.rows : rows.slice(cur * PAGE, cur * PAGE + PAGE);
   const setV = (x: 'list' | 'cards') => { setView(x); localStorage.setItem('ov-view', x); };
   const collection = v.db.collections.find(c => c.id === collectionId);
   return (<>
-    <div className="welcome-row"><div><h1>{collection ? collection.name : 'Library'}</h1><p className="page-sub" style={{ margin: 0 }}>{rows.length} opportunit{rows.length === 1 ? 'y' : 'ies'}</p></div>
+    <div className="welcome-row"><div><h1>{collection ? collection.name : 'Library'}</h1><p className="page-sub" style={{ margin: 0 }}>{total} opportunit{total === 1 ? 'y' : 'ies'}</p></div>
       <button className="primary-button" onClick={onAdd}><Plus size={14} /> Add opportunity</button></div>
     <section className="library-section">
       <div className="filters">
-        <label className="search-box"><Search size={14} /><input placeholder="Search title, institution, tags…" value={q} onChange={e => { setQ(e.target.value); setPage(0); }} /></label>
+        <label className="search-box"><Search size={14} /><input placeholder="Search title, institution, tags…" value={q} onChange={e => setQ(e.target.value)} /></label>
         <Sel value={cat} on={setCat} all="All types" opts={[...CATEGORIES]} /><Sel value={status} on={setStatus} all="All statuses" opts={[...STATUSES]} /><Sel value={country} on={setCountry} all="All countries" opts={countries} />
         {!collectionId && v.db.collections.length > 0 && <label className="select-wrap"><select value={col} onChange={e => setCol(e.target.value)}><option value="">All collections</option>{v.db.collections.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
         <label className="select-wrap"><select value={sort} onChange={e => setSort(e.target.value)}><option value="saved">Newest saved</option><option value="deadline">Deadline</option><option value="title">Title</option></select></label>
         <label className="check"><input type="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} /> Archived</label>
         <div className="seg"><button className={view === 'list' ? 'on' : ''} onClick={() => setV('list')} aria-label="List view"><List size={13} /></button><button className={view === 'cards' ? 'on' : ''} onClick={() => setV('cards')} aria-label="Card view"><LayoutGrid size={13} /></button></div>
       </div>
-      {rows.length === 0 ? <Empty title={v.db.opportunities.length ? 'No matches' : 'Your library is empty'} hint={v.db.opportunities.length ? 'Try clearing a filter.' : 'Save your first opportunity.'}><button className="secondary-button" onClick={onAdd}><Plus size={13} /> Add opportunity</button></Empty>
+      {srvErr && <Banner tone="error">{srvErr}</Banner>}
+      {server && srvLoading && rows.length === 0 ? <p className="page-sub">Loading…</p> : rows.length === 0 ? <Empty title={v.db.opportunities.length ? 'No matches' : 'Your library is empty'} hint={v.db.opportunities.length ? 'Try clearing a filter.' : 'Save your first opportunity.'}><button className="secondary-button" onClick={onAdd}><Plus size={13} /> Add opportunity</button></Empty>
         : view === 'cards' ? <div className="cards">{shown.map(o => <div className="card" key={o.id} onClick={() => open(o.id)}>
           <div className="meta"><CategoryChip category={o.category} /><StatusChip status={o.status} /></div><h4>{o.title}</h4><p>{[o.institution, placeOf(o)].filter(Boolean).join(' · ')}</p><DeadlineChip o={o} />
           <div className="tags">{tagsOf(v, o.id).slice(0, 4).map(t => <span className="tag" key={t}>{t}</span>)}</div></div>)}</div>
         : <div className="table-wrap"><table className="lib"><thead><tr><th>Opportunity</th><th className="hide-s">Type</th><th className="hide-s">Location</th><th>Deadline</th><th>Status</th></tr></thead><tbody>
           {shown.map(o => <tr key={o.id} className="click" onClick={() => open(o.id)}><td><div className="cell-main"><div className="org-avatar">{initials(o.institution || o.title)}</div><div><b>{o.title}{o.archived_at ? ' (archived)' : ''}</b><small>{o.institution}</small></div></div></td>
             <td className="hide-s"><CategoryChip category={o.category} /></td><td className="hide-s">{placeOf(o)}</td><td><DeadlineChip o={o} /></td><td><StatusChip status={o.status} /></td></tr>)}</tbody></table></div>}
-      {rows.length > PAGE && <div className="pager"><span>Page {cur + 1} of {pages}</span><span className="inline"><button className="secondary-button" disabled={cur === 0} onClick={() => setPage(cur - 1)}>Previous</button><button className="secondary-button" disabled={cur >= pages - 1} onClick={() => setPage(cur + 1)}>Next</button></span></div>}
+      {total > PAGE && <div className="pager"><span>Page {cur + 1} of {pages}</span><span className="inline"><button className="secondary-button" disabled={cur === 0} onClick={() => setPage(cur - 1)}>Previous</button><button className="secondary-button" disabled={cur >= pages - 1} onClick={() => setPage(cur + 1)}>Next</button></span></div>}
     </section>
   </>);
 }
@@ -86,6 +104,7 @@ const Sel = ({ value, on, all, opts }: { value: string; on: (v: string) => void;
 /* ---------------- Detail ---------------- */
 export function Detail({ v, id, onEdit }: { v: Vault; id: string; onEdit: (o: Opportunity) => void }) {
   const o = v.db.opportunities.find(x => x.id === id);
+  useEffect(() => { if (v.hasSupabase) v.loadDetail(id).catch(() => undefined); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   const [note, setNote] = useState(''); const [rt, setRt] = useState(''); const [rd, setRd] = useState(''); const [err, setErr] = useState('');
   if (!o) return <><a className="back" href="#/library"><ArrowLeft size={13} /> Library</a><Empty title="Opportunity not found" hint="It may have been deleted." /></>;
   const app = v.db.applications.find(a => a.opportunity_id === id);
@@ -93,7 +112,7 @@ export function Detail({ v, id, onEdit }: { v: Vault; id: string; onEdit: (o: Op
   const reminders = v.db.reminders.filter(r => r.opportunity_id === id).sort((a, b) => a.remind_at.localeCompare(b.remind_at));
   const acts = v.db.activity_logs.filter(a => a.opportunity_id === id).sort((a, b) => b.created_at.localeCompare(a.created_at));
   const run = async (fn: () => Promise<unknown>) => { setErr(''); try { await fn(); } catch (e) { setErr(friendlyError(e)); } };
-  const kv = (k: string, val: string, link?: boolean) => val ? <><dt>{k}</dt><dd>{link ? <a href={val} target="_blank" rel="noopener noreferrer">{val}</a> : val}</dd></> : null;
+  const kv = (k: string, val: string, link?: boolean) => val ? <><dt>{k}</dt><dd>{link ? safeHref(val) ? <a href={safeHref(val)} target="_blank" rel="noopener noreferrer">{val}</a> : val : val}</dd></> : null;
   const my = colsOf(v, id).map(c => c.id);
   return (<>
     <a className="back" href="#/library"><ArrowLeft size={13} /> Library</a>
@@ -102,14 +121,14 @@ export function Detail({ v, id, onEdit }: { v: Vault; id: string; onEdit: (o: Op
     <div className="detail-head"><div><div className="meta" style={{ display: 'flex', gap: 6 }}><CategoryChip category={o.category} /><StatusChip status={o.status} /></div>
       <h1>{o.title}</h1><p className="page-sub" style={{ margin: 0 }}>{[o.institution, o.department, placeOf(o)].filter(Boolean).join(' · ')}</p></div>
       <div className="inline" style={{ alignSelf: 'flex-start' }}>
-        {o.source_url && <a className="secondary-button" href={o.source_url} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} /> Source</a>}
-        <button className="secondary-button" onClick={() => onEdit(o)}><Pencil size={13} /> Edit</button>
+        {safeHref(o.source_url) && <a className="secondary-button" href={safeHref(o.source_url)} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} /> Source</a>}
+        <button className="secondary-button" disabled={!('description' in o)} onClick={() => onEdit(o)}><Pencil size={13} /> Edit</button>
         <button className="secondary-button" onClick={() => run(() => v.setArchived(o.id, !o.archived_at))}><Archive size={13} /> {o.archived_at ? 'Restore' : 'Archive'}</button>
         <button className="secondary-button danger" onClick={() => { if (confirm('Delete this opportunity and everything attached to it? This cannot be undone.')) run(async () => { await v.removeOpportunity(o.id); go('/library'); }); }}><Trash2 size={13} /> Delete</button></div></div>
     <div className="detail-grid"><div>
       <div className="panel"><h3>Details</h3><dl className="kv">
         <dt>Deadline</dt><dd><DeadlineChip o={o} /></dd>{kv('Start date', o.start_date)}{kv('Research area', o.research_area)}{kv('Funding', o.funding_info)}{kv('Salary', o.salary)}
-        {kv('Contact', o.contact_name)}{o.contact_email && <><dt>Email</dt><dd><a href={`mailto:${o.contact_email}`}><Mail size={11} /> {o.contact_email}</a></dd></>}{kv('Apply at', o.application_url, true)}
+        {kv('Contact', o.contact_name)}{o.contact_email && <><dt>Email</dt><dd><a href={`mailto:${encodeURIComponent(o.contact_email).replace(/%40/g, '@')}`}><Mail size={11} /> {o.contact_email}</a></dd></>}{kv('Apply at', o.application_url, true)}
         {kv('Saved via', o.source_type === 'url_import' ? 'Link import' : o.source_type === 'extension' ? 'Browser extension' : 'Manual entry')}{kv('Captured', fmtDateTime(o.captured_at))}</dl>
         {o.description && <><h3>Description</h3><p className="prose">{o.description}</p></>}{o.requirements && <><h3>Requirements</h3><p className="prose">{o.requirements}</p></>}</div>
       <div className="panel"><h3>Activity</h3>{acts.length ? <ul className="timeline">{acts.map(a => <li key={a.id}>{a.action === 'status_changed' ? `Status: ${String(a.details.from)} → ${String(a.details.to)}` : a.action.replace('_', ' ')}<time>{fmtDateTime(a.created_at)}</time></li>)}</ul> : <Empty title="No activity yet" />}</div>
@@ -129,7 +148,7 @@ export function Detail({ v, id, onEdit }: { v: Vault; id: string; onEdit: (o: Op
         <input className="input" placeholder="e.g. Email the professor" value={rt} onChange={e => setRt(e.target.value)} style={{ marginBottom: 8 }} />
         <div className="inline" style={{ marginBottom: 12 }}><input className="input" type="datetime-local" value={rd} onChange={e => setRd(e.target.value)} /><button className="secondary-button" disabled={!rt.trim() || !rd} onClick={() => run(async () => { await v.addReminder(o.id, rt, rd); setRt(''); setRd(''); })}><Bell size={13} /> Add</button></div>
         {reminders.map(r => <div className="row-link" key={r.id}><input type="checkbox" checked={r.is_completed} onChange={() => run(() => v.toggleReminder(r.id))} /><div className="grow"><div className="t" style={r.is_completed ? { textDecoration: 'line-through' } : {}}>{r.title}</div><div className="s">{fmtDateTime(r.remind_at)}</div></div><button className="icon-button" onClick={() => run(() => v.removeReminder(r.id))} aria-label="Delete reminder"><Trash2 size={13} /></button></div>)}
-        <p className="s" style={{ fontSize: 9, color: '#a0a5ae' }}>Reminders appear on the Deadlines page. Email reminders are not available yet.</p></div>
+        <p className="s" style={{ fontSize: 9, color: '#a0a5ae' }}>Reminders appear on the Deadlines page and are emailed when due (turn this off in Settings).</p></div>
     </div></div></>);
 }
 
@@ -178,8 +197,11 @@ export function Deadlines({ v }: { v: Vault }) {
 }
 
 /* ---------------- Settings ---------------- */
+const setupCode = () => btoa(JSON.stringify({ appUrl: window.location.origin + window.location.pathname, url: import.meta.env.VITE_SUPABASE_URL, key: import.meta.env.VITE_SUPABASE_ANON_KEY }));
 export function Settings({ v }: { v: Vault }) {
   const [pw, setPw] = useState(''); const [msg, setMsg] = useState<{ t: 'ok' | 'error'; s: string } | null>(null);
+  const [emailOn, setEmailOn] = useState<boolean | null>(null);
+  useEffect(() => { if (v.hasSupabase) v.getEmailPref().then(setEmailOn).catch(() => setEmailOn(null)); }, [v.userId]); // eslint-disable-line react-hooks/exhaustive-deps
   const run = async (fn: () => Promise<unknown>, ok: string) => { try { await fn(); setMsg({ t: 'ok', s: ok }); } catch (e) { setMsg({ t: 'error', s: friendlyError(e) }); } };
   return (<><div className="welcome-row"><div><h1>Settings</h1></div></div>
     {msg && <Banner tone={msg.t}>{msg.s}</Banner>}
@@ -187,8 +209,11 @@ export function Settings({ v }: { v: Vault }) {
       <p className="prose">Signed in as <b>{v.userEmail}</b></p>
       <div className="inline" style={{ maxWidth: 420, marginBottom: 12 }}><input className="input" type="password" placeholder="New password (min 8 characters)" value={pw} onChange={e => setPw(e.target.value)} /><button className="secondary-button" disabled={pw.length < 8} onClick={() => run(async () => { const r = await v.updatePassword(pw); if (r.error) throw r.error; setPw(''); }, 'Password updated.')}>Change</button></div>
       <button className="secondary-button" onClick={v.signOut}>Sign out</button></> : <p className="prose">You are using local preview mode: data stays in this browser only. Add your Supabase keys to enable accounts and sync.</p>}</div>
+    {v.hasSupabase && <div className="panel"><h3>Email reminders</h3><p className="prose">Get an email when a custom reminder is due and when a fixed deadline is 7 days and 1 day away (only for opportunities you have not applied to yet).</p>
+      <label className="check" style={{ marginBottom: 12 }}><input type="checkbox" disabled={emailOn === null} checked={emailOn ?? false} onChange={e => { const on = e.target.checked; setEmailOn(on); run(() => v.setEmailPref(on), on ? 'Email reminders on.' : 'Email reminders off.'); }} /> Send me reminder emails</label></div>}
     <div className="panel"><h3>Export your data</h3><p className="prose">Download everything you have saved.</p><div className="inline" style={{ justifyContent: 'flex-start', marginBottom: 12 }}><button className="secondary-button" onClick={() => exportJson(v.db)}>Export JSON</button><button className="secondary-button" onClick={() => exportCsv(v.db)}>Export CSV</button></div></div>
-    <div className="panel"><h3>Browser extension</h3><p className="prose">Save pages straight from your browser with the Chrome extension (folder <code>extension/</code> in the repository). Open chrome://extensions, enable Developer mode, choose "Load unpacked" and select that folder. Open its options page and enter your app URL, Supabase URL and anon key.</p></div>
+    <div className="panel"><h3>Browser extension</h3><p className="prose">Install the OpportunityVault extension, open its settings and paste this setup code. It contains only public connection details, never your password.</p>
+      {v.hasSupabase ? <div className="inline" style={{ marginBottom: 12 }}><input className="input" readOnly value={setupCode()} onFocus={e => e.target.select()} /><button className="secondary-button" onClick={() => { navigator.clipboard?.writeText(setupCode()); setMsg({ t: 'ok', s: 'Setup code copied.' }); }}>Copy</button></div> : <p className="prose">Available once this app is connected to Supabase.</p>}</div>
     <div className="panel"><h3>Legal</h3><p className="prose"><a href="#/privacy">Privacy policy</a> · <a href="#/terms">Terms of service</a></p></div>
     {v.hasSupabase && <div className="panel"><h3>Delete account</h3><p className="prose">Permanently deletes your account and all saved data. Export first if you want a copy.</p>
       <button className="secondary-button danger" style={{ marginBottom: 12 }} onClick={() => { if (confirm('Delete your account and all data permanently?') && prompt('Type DELETE to confirm') === 'DELETE') run(v.deleteAccount, 'Account deleted.'); }}><Trash2 size={13} /> Delete my account</button></div>}
@@ -196,20 +221,71 @@ export function Settings({ v }: { v: Vault }) {
 }
 
 /* ---------------- Legal ---------------- */
+const CONTACT = 'karankumaryadav297@gmail.com';
+const UPDATED = '21 December 2026';
+type Sec = [string, string[]];
+const PRIVACY: Sec[] = [
+  ['1. Who is responsible', [`OpportunityVault is a personal project run by Karan Yadav, Copenhagen, Denmark ("we", "the operator"). The operator is the data controller under the EU General Data Protection Regulation (GDPR) for the personal data described here. Contact: ${CONTACT}.`]],
+  ['2. What we collect', [
+    'Account data: your email address and a password hash (we never see or store your plain password).',
+    'Content you save: opportunities (titles, institutions, links, descriptions, deadlines, contact details found on vacancy pages), collections, tags, notes, reminders, application status and activity history.',
+    'Usage counters: how many link imports and AI imports you ran today, to enforce fair-use limits.',
+    'Technical data: your IP address and browser information are processed by our hosting and backend providers when you use the service (for security and operation). We do not run analytics or advertising trackers.',
+  ]],
+  ['3. Why we use it and our legal basis', [
+    'To provide the service you asked for, such as saving, organising and reminding you about opportunities (Art. 6(1)(b) GDPR, performance of a contract).',
+    'To keep the service secure, prevent abuse and enforce fair-use limits (Art. 6(1)(f), legitimate interests).',
+    'To send reminder emails you can switch off at any time in Settings (Art. 6(1)(b) and, for optional emails, your choice).',
+    'We do not sell your data, do not use it for advertising and do not use it to train AI models.',
+  ]],
+  ['4. Who receives your data (processors)', [
+    'Supabase (database, authentication, server functions): stores your account and saved content.',
+    'GitHub Pages: hosts the website files. GitHub can see ordinary connection data such as your IP address.',
+    'Google Fonts: the page loads fonts from Google, which receives your IP address.',
+    'Resend (email delivery): receives your email address and the reminder text when a reminder email is sent.',
+    'An AI provider (Google Gemini or Anthropic, depending on configuration): receives the text of a vacancy page only when you press "Improve with AI". Do not use that button for pages containing information you do not want to share. Do not save others\' sensitive personal data.',
+    'The Chrome extension reads the page you are on only when you click it, and sends the details you review to your account.',
+    'Some providers are located outside the EU/EEA, for example in the United States. Transfers rely on safeguards such as the EU Standard Contractual Clauses or the EU-US Data Privacy Framework where the provider is certified.',
+  ]],
+  ['5. How long we keep it', ['Your content is kept until you delete it or delete your account. Deleting your account (Settings) permanently removes your account and all saved content. Backups held by our database provider may persist for a limited period before they are overwritten. Usage counters older than a week are deleted automatically.']],
+  ['6. Your rights', [
+    'You can access, correct and export your data (Settings > Export JSON or CSV) and delete it (Settings > Delete account).',
+    'Under the GDPR you also have the rights to restriction, objection and data portability, and to withdraw consent where we rely on it.',
+    `To exercise a right or ask a question, email ${CONTACT}. You may lodge a complaint with the Danish Data Protection Agency (Datatilsynet, datatilsynet.dk) or your local supervisory authority.`,
+  ]],
+  ['7. Cookies and local storage', ['We use your browser\'s local storage only to keep you signed in, remember your list/card view preference and, in local preview mode, to hold your data on your own device. We do not use tracking or advertising cookies.']],
+  ['8. Security', ['Each account can read and change only its own rows (database row-level security). Connections use HTTPS. Link imports are restricted to public web pages. No system is perfectly secure; please use a unique password and report any vulnerability you find to the contact above.']],
+  ['9. Vacancy content from third parties', ['Vacancy text you import belongs to its original publisher. It is stored privately in your account as your personal reference together with its source link and the date you saved it. It is not published or shared with other users.']],
+  ['10. Children', ['The service is not intended for people under 16.']],
+  ['11. Changes', ['We may update this policy. Material changes will be announced in the app. The date at the top shows the latest version.']],
+];
+const TERMS: Sec[] = [
+  ['1. Agreement', ['By creating an account or using OpportunityVault you agree to these terms and to the Privacy policy. If you do not agree, please do not use the service.']],
+  ['2. The service', ['OpportunityVault helps you save, organise and track career opportunities. It is a personal organisation tool, not a job board, recruitment agency or advice service. It is provided free of charge for personal, non-commercial use.']],
+  ['3. Your account', ['You must give a valid email address, keep your password confidential and be responsible for activity under your account. You must be at least 16 years old.']],
+  ['4. Your content', [
+    'You keep ownership of what you save. You give us only the permission needed to store and display it to you and to operate the service.',
+    'Only save content you are allowed to keep for personal reference. Do not store unlawful content or sensitive personal data about other people.',
+    'Imported vacancy text remains the property of its publisher. Do not redistribute it in breach of the publisher\'s rights.',
+  ]],
+  ['5. Acceptable use', [
+    'Do not attack, overload or probe the service, bypass its limits, or use the import feature to access private networks or to scrape websites at scale.',
+    'Do not use the service to send spam, to harass anyone or to break the law.',
+    'Fair-use limits (for example daily import and AI import limits) apply and may change.',
+  ]],
+  ['6. Imported data and AI results', ['Automatic and AI-assisted extraction can be incomplete or wrong, including deadlines and eligibility. Always check the original posting before you rely on a date or apply. Reminder emails are a convenience and are not guaranteed to arrive on time.']],
+  ['7. Availability and changes', ['The service is provided "as is" and "as available", may be interrupted, and may be changed or discontinued. Keep your own copy of important data using the export function.']],
+  ['8. Liability', ['To the extent permitted by law, the operator is not liable for missed deadlines, lost opportunities, data loss or indirect damages arising from use of the service. Nothing in these terms limits liability that cannot be limited under mandatory law, including your statutory consumer rights.']],
+  ['9. Termination', ['You may stop using the service and delete your account at any time. We may suspend or remove accounts that breach these terms or endanger the service.']],
+  ['10. Governing law', ['These terms are governed by Danish law. Disputes are handled by the competent courts in Denmark, without affecting any mandatory consumer rights you have in your country of residence.']],
+  ['11. Contact', [`Questions about these terms: ${CONTACT}.`]],
+];
 export function Legal({ kind }: { kind: 'privacy' | 'terms' }) {
+  const secs = kind === 'privacy' ? PRIVACY : TERMS;
   return <div className="legal"><a className="back" href="#/settings"><ArrowLeft size={13} /> Settings</a>
-    <Banner tone="warn">Template text for a personal project. It is not legal advice; have it reviewed before offering this service to the public.</Banner>
-    {kind === 'privacy' ? <>
-      <h1 className="page-title">Privacy policy</h1>
-      <h2>What we store</h2><p>Your account email, and the opportunities, notes, tags, collections, reminders and application details you save.</p>
-      <h2>How it is used</h2><p>Only to show your data back to you. We do not sell data or use it for advertising. Row-level security means each account can read only its own rows.</p>
-      <h2>Links you import</h2><p>When you import a link, a server fetches that public page to read its title and details. The page content is not kept beyond the fields you choose to save.</p>
-      <h2>Your controls</h2><p>You can export all data (JSON or CSV) and permanently delete your account from Settings.</p>
-      <h2>Providers</h2><p>Data is stored with Supabase. The site is hosted on GitHub Pages.</p></> : <>
-      <h1 className="page-title">Terms of service</h1>
-      <h2>Use of the service</h2><p>OpportunityVault is a personal organisation tool provided as is, without warranty. Keep your own backups using the export feature.</p>
-      <h2>Accuracy</h2><p>Imported details may be incomplete or wrong. Always check the original posting before applying; deadlines especially.</p>
-      <h2>Acceptable use</h2><p>Do not misuse the import feature to probe private networks or overload third-party sites.</p>
-      <h2>Termination</h2><p>You can delete your account at any time. We may suspend accounts that abuse the service.</p></>}</div>;
+    <h1 className="page-title">{kind === 'privacy' ? 'Privacy policy' : 'Terms of service'}</h1>
+    <p className="page-sub">Last updated {UPDATED}</p>
+    {secs.map(([h, ps]) => <div key={h}><h2>{h}</h2>{ps.length > 1 && ps.every(x => x.length < 400) && h.match(/^(2|3|4|5|6)\./) ? <ul>{ps.map(x => <li key={x}>{x}</li>)}</ul> : ps.map(x => <p key={x}>{x}</p>)}</div>)}
+    <p className="page-sub" style={{ marginTop: 28, fontSize: 10 }}>This text was drafted for a small personal service and is not a substitute for advice from a qualified lawyer. If you operate this service for others, have it reviewed before launch.</p>
+  </div>;
 }
-

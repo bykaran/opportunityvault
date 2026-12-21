@@ -48,19 +48,91 @@ function readLocal(): DB {
 }
 function writeLocal(db: DB) { try { localStorage.setItem(LOCAL_KEY, JSON.stringify(db)); } catch { /* storage full or blocked */ } }
 
+/** Columns shown in lists. Long text (description, requirements) is fetched only on the detail page. */
+const LIGHT = 'id,user_id,title,institution,department,category,country,city,location,research_area,funding_info,salary,contact_name,contact_email,application_url,source_url,deadline,deadline_type,start_date,status,source_type,captured_at,created_at,updated_at,archived_at';
+const BATCH = 1000; // Supabase returns at most 1000 rows per request
+
+async function fetchAll(table: TableName, columns: string, order?: string): Promise<Record<string, unknown>[]> {
+  const rows: Record<string, unknown>[] = [];
+  for (let from = 0; from < 20000; from += BATCH) {
+    let q = supabase!.from(table).select(columns).range(from, from + BATCH - 1);
+    if (order) q = q.order(order, { ascending: false });
+    const { data, error } = await q;
+    if (error) throw error;
+    rows.push(...((data ?? []) as unknown as Record<string, unknown>[]));
+    if (!data || data.length < BATCH) break;
+  }
+  return rows;
+}
+
 export async function loadAll(): Promise<DB> {
   if (!hasSupabase) return readLocal();
   if (!supabase) return emptyDB();
-  const results = await Promise.all(TABLES.map(t => {
-    const q = supabase!.from(t).select('*');
-    return t === 'opportunities' ? q.order('created_at', { ascending: false }) : q;
-  }));
   const db = emptyDB() as unknown as Record<string, unknown[]>;
-  results.forEach((r, i) => {
-    if (r.error) throw r.error;
-    db[TABLES[i]] = (r.data ?? []).map(x => fromDb(x as Record<string, unknown>));
-  });
+  const lazy = new Set<TableName>(['notes', 'activity_logs']); // loaded per opportunity on the detail page
+  await Promise.all(TABLES.filter(t => !lazy.has(t)).map(async t => {
+    const rows = await fetchAll(t, t === 'opportunities' ? LIGHT : '*', t === 'opportunities' ? 'created_at' : undefined);
+    db[t] = rows.map(x => fromDb(x));
+  }));
   return db as unknown as DB;
+}
+
+/** Everything the detail page needs for one opportunity (full text, notes, history). */
+export async function loadDetail(id: string) {
+  if (!hasSupabase || !supabase) return null;
+  const [o, notes, logs] = await Promise.all([
+    supabase.from('opportunities').select('*').eq('id', id).maybeSingle(),
+    supabase.from('notes').select('*').eq('opportunity_id', id).order('created_at', { ascending: false }).limit(200),
+    supabase.from('activity_logs').select('*').eq('opportunity_id', id).order('created_at', { ascending: false }).limit(200),
+  ]);
+  for (const r of [o, notes, logs]) if (r.error) throw r.error;
+  return {
+    opportunity: o.data ? fromDb<import('./lib').Opportunity>(o.data as Record<string, unknown>) : null,
+    notes: (notes.data ?? []).map(x => fromDb<import('./lib').Note>(x as Record<string, unknown>)),
+    logs: (logs.data ?? []).map(x => fromDb<import('./lib').Activity>(x as Record<string, unknown>)),
+  };
+}
+
+export type PageQuery = { q: string; category: string; country: string; status: string; collectionId: string; sort: string; showArchived: boolean; page: number; size: number };
+const cleanTerm = (s: string) => s.replace(/[,()%*_\\"'`:]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+
+/** Server-side filtering, sorting and pagination of the library. */
+export async function queryPage(f: PageQuery): Promise<{ rows: import('./lib').Opportunity[]; total: number }> {
+  if (!supabase) return { rows: [], total: 0 };
+  let ids: string[] | null = null;
+  const intersect = (list: string[]) => { ids = ids ? ids.filter(x => list.includes(x)) : list; };
+  if (f.collectionId) {
+    const { data, error } = await supabase.from('opportunity_collections').select('opportunity_id').eq('collection_id', f.collectionId).limit(5000);
+    if (error) throw error; intersect((data ?? []).map(r => r.opportunity_id as string));
+  }
+  const term = cleanTerm(f.q);
+  let tagOppIds: string[] = [];
+  if (term) {
+    const { data: tags, error } = await supabase.from('tags').select('id').ilike('name', `%${term}%`).limit(50);
+    if (error) throw error;
+    if (tags?.length) {
+      const { data: links, error: e2 } = await supabase.from('opportunity_tags').select('opportunity_id').in('tag_id', tags.map(t => t.id as string)).limit(5000);
+      if (e2) throw e2; tagOppIds = (links ?? []).map(l => l.opportunity_id as string);
+    }
+  }
+  let q = supabase.from('opportunities').select(LIGHT, { count: 'exact' });
+  if (ids) { if (!(ids as string[]).length) return { rows: [], total: 0 }; q = q.in('id', ids); }
+  if (!f.showArchived) q = q.is('archived_at', null);
+  if (f.category) q = q.eq('category', f.category);
+  if (f.country) q = q.eq('country', f.country);
+  if (f.status) q = q.eq('status', f.status);
+  if (term) {
+    const p = `%${term}%`;
+    const parts = ['title', 'institution', 'department', 'location', 'research_area'].map(c => `${c}.ilike."${p}"`);
+    if (tagOppIds.length) parts.push(`id.in.(${tagOppIds.join(',')})`);
+    q = q.or(parts.join(','));
+  }
+  q = f.sort === 'deadline' ? q.order('deadline', { ascending: true, nullsFirst: false }).order('created_at', { ascending: false })
+    : f.sort === 'title' ? q.order('title', { ascending: true }) : q.order('created_at', { ascending: false });
+  const from = f.page * f.size;
+  const { data, error, count } = await q.range(from, from + f.size - 1);
+  if (error) throw error;
+  return { rows: (data ?? []).map(x => fromDb<import('./lib').Opportunity>(x as unknown as Record<string, unknown>)), total: count ?? 0 };
 }
 
 export async function saveRow<T extends { id: string }>(table: TableName, row: T): Promise<T> {

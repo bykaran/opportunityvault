@@ -3,11 +3,11 @@ import { canonicalUrl, type ExtractResult } from '../shared/extract-core.mjs';
 import {
   emptyDB, hasSupabase, nowIso, placeOf, supabase, uid, type Application, type Collection, type DB, type Opportunity, type Reminder, type TableName,
 } from './lib';
-import { deleteRow, friendlyError, loadAll, saveRow, setStoreUser } from './store';
+import { deleteRow, friendlyError, loadAll, loadDetail as fetchDetail, queryPage, saveRow, setStoreUser } from './store';
 
 const upsertById = <T extends { id: string }>(list: T[], row: T): T[] => list.some(x => x.id === row.id) ? list.map(x => x.id === row.id ? row : x) : [row, ...list];
 
-export type ImportResult = { ok: true; result: ExtractResult; finalUrl: string } | { ok: false; error: string };
+export type ImportResult = { ok: true; result: ExtractResult & { ai_used?: boolean; ai_error?: string; ai_fields?: string[]; ai_remaining?: number }; finalUrl: string } | { ok: false; error: string };
 
 export function useVault() {
   const [db, setDbState] = useState<DB>(emptyDB());
@@ -93,6 +93,8 @@ export function useVault() {
   }, [put, remove]);
 
   const saveOpportunity = useCallback(async (input: Opportunity, tagNames: string[], collectionIds: string[]) => {
+    for (const [label, u] of [['source link', input.source_url], ['application link', input.application_url]] as const)
+      if (u.trim() && !/^https?:\/\//i.test(u.trim())) throw new Error(`The ${label} must start with http:// or https://`);
     const isNew = !dbRef.current.opportunities.some(o => o.id === input.id);
     const dup = findDuplicate(input.source_url, input.id);
     if (dup) throw Object.assign(new Error(`You already saved this link: "${dup.title}".`), { duplicateId: dup.id });
@@ -170,10 +172,36 @@ export function useVault() {
   }, [put]);
   const removeReminder = useCallback((id: string) => remove('reminders', id), [remove]);
 
+  /* ---------- detail page data (full text, notes, history) ---------- */
+  const loadDetail = useCallback(async (id: string) => {
+    const d = await fetchDetail(id);
+    if (!d) return;
+    commit(db => ({
+      ...db,
+      opportunities: d.opportunity ? db.opportunities.map(o => o.id === id ? d.opportunity! : o) : db.opportunities,
+      notes: [...db.notes.filter(n => n.opportunity_id !== id), ...d.notes],
+      activity_logs: [...db.activity_logs.filter(n => n.opportunity_id !== id), ...d.logs],
+    }));
+  }, [commit]);
+
+  const library = queryPage;
+
+  /* ---------- email reminder preference ---------- */
+  const getEmailPref = useCallback(async (): Promise<boolean> => {
+    if (!supabase || !userId) return false;
+    const { data } = await supabase.from('profiles').select('email_reminders').eq('id', userId).maybeSingle();
+    return data?.email_reminders !== false;
+  }, [userId]);
+  const setEmailPref = useCallback(async (on: boolean) => {
+    if (!supabase || !userId) return;
+    const { error: e } = await supabase.from('profiles').upsert({ id: userId, email_reminders: on });
+    if (e) throw e;
+  }, [userId]);
+
   /* ---------- URL import ---------- */
-  const importUrl = useCallback(async (url: string): Promise<ImportResult> => {
+  const importUrl = useCallback(async (url: string, ai = false): Promise<ImportResult> => {
     if (!supabase || !userId) return { ok: false, error: 'Automatic import needs a cloud account. Sign in, or fill in the details yourself.' };
-    const { data, error: e } = await supabase.functions.invoke('extract-url', { body: { url } });
+    const { data, error: e } = await supabase.functions.invoke('extract-url', { body: { url, ai } });
     if (e) {
       const status = (e as { context?: { status?: number } }).context?.status;
       if (status === 404) return { ok: false, error: 'The import service is not set up yet (deploy the extract-url function). You can still save the link and type the details.' };
@@ -198,6 +226,7 @@ export function useVault() {
 
   return {
     db, loading, error, userEmail, userId, signedIn, recovery, setRecovery, hasSupabase,
+    loadDetail, library, getEmailPref, setEmailPref,
     findDuplicate, saveOpportunity, saveApplication, setStatus, setArchived, removeOpportunity,
     saveCollection, removeCollection, toggleCollection, addNote, removeNote, addReminder, toggleReminder, removeReminder,
     importUrl, signIn, signUp, signOut, sendReset, updatePassword, deleteAccount,

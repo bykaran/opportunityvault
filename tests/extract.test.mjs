@@ -68,3 +68,22 @@ test('category guesses', () => {
   assert.equal(guessCategory('Summer internship'), 'Internship');
   assert.equal(guessCategory('Research Assistant in energy storage'), 'Research job');
 });
+
+test('EURAXESS-style labelled fields, label and value on separate lines', async () => {
+  const { extractFromHtml } = await import('../shared/extract-core.mjs');
+  const html = `<html><head><title>PhD Student in materials | EURAXESS</title><meta property="og:site_name" content="EURAXESS"></head><body><main>
+  <h1>PhD Student in materials</h1><h2>Job Information</h2>
+  <div class="field"><div class="label">Organisation/Company</div><div class="value">Warsaw University of Technology</div></div>
+  <div class="field"><div class="label">Research Field</div><div class="value">Engineering » Materials engineering</div></div>
+  <div class="field"><div class="label">Application Deadline</div><div class="value"><time datetime="2024-08-28T14:00:00Z">28 Aug 2024 - 16:00 (Europe/Warsaw)</time></div></div>
+  <div class="field"><div class="label">Country</div><div class="value">Poland</div></div>
+  <p><strong>Positions</strong>: PhD Positions</p></main></body></html>`;
+  const r = extractFromHtml(html, 'https://euraxess.ec.europa.eu/jobs/260479');
+  assert.equal(r.fields.deadline, '2024-08-28');
+  assert.equal(r.fields.deadline_type, 'fixed');
+  assert.equal(r.fields.institution, 'Warsaw University of Technology');
+  assert.equal(r.fields.country, 'Poland');
+  assert.equal(r.fields.category, 'PhD');
+  const inline = extractFromHtml('<body><p><b>Application Deadline</b>: 5 Jul 2024 - 23:59 (Europe/Madrid)</p></body>', 'https://x.org/a');
+  assert.equal(inline.fields.deadline, '2024-07-05');
+});

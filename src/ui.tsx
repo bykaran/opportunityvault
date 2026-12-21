@@ -38,3 +38,6 @@ export const Empty = ({ title, hint, children }: { title: string; hint?: string;
 export const Banner = ({ tone = 'info', children }: { tone?: 'info' | 'warn' | 'error' | 'ok'; children: ReactNode }) => <div className={`banner ${tone}`}>{children}</div>;
 
 export const go = (hash: string) => { window.location.hash = hash; };
+
+/** Only http(s) links are ever rendered as clickable (blocks javascript: and data: URLs from imported pages). */
+export const safeHref = (u: string) => (/^https?:\/\//i.test(u.trim()) ? u.trim() : undefined);

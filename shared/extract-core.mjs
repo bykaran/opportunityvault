@@ -96,6 +96,28 @@ export function parseDate(s) {
 const DATE_ANY = `(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}(?:st|nd|rd|th)?\\s*(?:of\\s+)?${MONTH_RE}\\.?,?\\s+\\d{4}|${MONTH_RE}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4}|\\d{1,2}[./]\\d{1,2}[./]\\d{4})`;
 const DEADLINE_RE = new RegExp(`(?:application\\s+deadline|deadline(?:\\s+for\\s+applications?)?|closing\\s+date|apply\\s+(?:by|before|no\\s+later\\s+than)|applications?\\s+(?:must\\s+be\\s+received|close[sd]?|are\\s+accepted)\\s+(?:by|on|until)|last\\s+day\\s+to\\s+apply|ansøgningsfrist|bewerbungsfrist)[^\\n]{0,60}?(${DATE_ANY})`, 'i');
 
+
+/** Read "Label: value" pairs whether they sit on one line or on two (label line, then value line), as on EURAXESS. */
+export function labelValue(text, labels) {
+  const lines = String(text).split(/\n/).map(l => l.trim());
+  const re = new RegExp(`^(?:${labels.join('|')})\\s*[:：]?\\s*(.*)$`, 'i');
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(re);
+    if (!m) continue;
+    let v = m[1].trim();
+    if (!v) for (let j = i + 1; j < Math.min(lines.length, i + 4); j++) if (lines[j]) { v = lines[j]; break; }
+    if (v) return v.slice(0, 300);
+  }
+  return '';
+}
+const DEADLINE_LABELS = ['application\\s+deadline', 'deadline(?:\\s+for\\s+applications?)?', 'closing\\s+date', 'application\\s+closing\\s+date', 'applications?\\s+close', 'last\\s+day\\s+to\\s+apply', 'ansøgningsfrist', 'bewerbungsfrist', 'bewerbungsschluss', 'date\\s+limite'];
+function deadlineFromHtml(html, text) {
+  const v = labelValue(text, DEADLINE_LABELS);
+  if (v) { const d = parseDate(v); if (d) return d; }
+  const m = html.match(/(?:application\s+deadline|closing\s+date|deadline)[\s\S]{0,500}?datetime=["'](\d{4}-\d{2}-\d{2})/i);
+  return m ? parseDate(m[1]) : '';
+}
+
 export function guessCategory(text) {
   const t = text.toLowerCase();
   if (/post-?\s?doc|postdoctoral/.test(t)) return 'Postdoc';
@@ -182,9 +204,6 @@ export function extractFromHtml(html, url = '') {
   set('title', tidyTitle(first(meta['og:title'], meta['twitter:title']), site), 0.8, 'open-graph');
   set('title', h1, 0.7, 'h1');
   set('title', tidyTitle(titleTag, site), 0.6, 'title-tag');
-  set('institution', site, 0.7, 'open-graph');
-  set('institution', clean(meta['author'] ?? meta['application-name'] ?? ''), 0.4, 'meta');
-  if (host) set('institution', host, 0.25, 'domain');
 
   const body = html.match(/<(main|article)\b[\s\S]*?<\/\1>/i)?.[0] ?? html.match(/<body[\s\S]*<\/body>/i)?.[0] ?? html;
   const text = htmlToText(body);
@@ -193,8 +212,24 @@ export function extractFromHtml(html, url = '') {
   set('description', clean(first(meta['og:description'], meta['description']), 1500), 0.5, 'metadata');
 
   // 4. Text heuristics
+  const labelled = deadlineFromHtml(html, text);
+  if (labelled) set('deadline', labelled, 0.85, 'labelled-field');
   const dl = text.match(DEADLINE_RE);
   if (dl) set('deadline', parseDate(dl[1]), /\d{4}-\d{2}-\d{2}/.test(dl[1]) ? 0.75 : 0.65, 'page-text');
+  // Labelled fields used by EURAXESS and similar portals
+  set('institution', clean(labelValue(text, ['organisation\\s*/\\s*company', 'organization\\s*/\\s*company', 'organisation', 'employer', 'hiring\\s+organi[sz]ation', 'university', 'institution'])), 0.85, 'labelled-field');
+  set('department', clean(labelValue(text, ['department', 'faculty', 'institute', 'division'])), 0.7, 'labelled-field');
+  set('country', clean(labelValue(text, ['country'])), 0.85, 'labelled-field');
+  set('city', clean(labelValue(text, ['city', 'work\\s+location', 'location'])), 0.5, 'labelled-field');
+  set('research_area', clean(labelValue(text, ['research\\s+field', 'field\\s+of\\s+research', 'research\\s+area'])), 0.8, 'labelled-field');
+  set('start_date', parseDate(labelValue(text, ['(?:expected\\s+)?start\\s+date', 'starting\\s+date', 'job\\s+start'])), 0.7, 'labelled-field');
+  set('salary', clean(labelValue(text, ['salary', 'gross\\s+salary', 'remuneration'])), 0.6, 'labelled-field');
+  set('funding_info', clean(labelValue(text, ['funding', 'funding\\s+notes', 'scholarship'])), 0.6, 'labelled-field');
+  set('institution', site, 0.7, 'open-graph');
+  set('institution', clean(meta['author'] ?? meta['application-name'] ?? ''), 0.4, 'meta');
+  if (host) set('institution', host, 0.25, 'domain');
+  const positions = labelValue(text, ['positions?', 'researcher\\s+profile']);
+  set('category', guessCategory(`${positions} ${f.title ?? ''}`), 0.75, 'labelled-field');
   const email = html.match(/mailto:([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/i)?.[1] ?? text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
   set('contact_email', email ?? '', 0.5, 'page-text');
   set('category', guessCategory(`${f.title ?? ''} ${text.slice(0, 600)}`), 0.55, 'keywords');

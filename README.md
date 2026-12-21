@@ -79,3 +79,20 @@ Open `chrome://extensions`, enable Developer mode, **Load unpacked**, pick the `
 ## Tests
 
 `npm test` runs the extractor tests. Not yet built: AI extraction, email reminders, calendar sync, Google sign-in, Firefox, bulk edit, document storage.
+
+## Added in v0.3
+
+- **Migration 004** (`supabase/004_features_and_security.sql`): usage quotas, email reminder tables, link/length constraints. Run it in the SQL Editor.
+- **AI extraction (free daily limit):** in Supabase > Edge Functions > Secrets add `GEMINI_API_KEY` (free key from Google AI Studio) or `ANTHROPIC_API_KEY`. Optional: `AI_DAILY_LIMIT` (default 10 per user per day), `IMPORT_DAILY_LIMIT` (default 150), `AI_MODEL`, `ALLOWED_ORIGINS` (default: your GitHub Pages site and localhost). Redeploy `extract-url`.
+- **Email reminders:** deploy `supabase functions deploy send-reminders --no-verify-jwt`; secrets `CRON_SECRET` (long random string), `RESEND_API_KEY`, `MAIL_FROM` (a sender on a domain verified in Resend, otherwise Resend only delivers to your own address), `APP_URL`. Then enable `pg_cron` and `pg_net` and run the commented schedule block at the bottom of migration 004. Users can switch the emails off in Settings.
+- **Server-side pagination:** the library queries Supabase 20 rows at a time with filters and sorting done in the database. Long text and notes load only on the detail page.
+- **Chrome Web Store:** see `extension/STORE_LISTING.md` and run `npm run pack:extension`.
+
+## Security notes
+
+- Only the public anon key is in the website and extension. Row-level security restricts every table to its owner; link tables also check that both sides belong to the user.
+- Usage counters, deadline notices and the email job are server-only (no client privileges). The email function needs a secret header and uses the service key only inside Supabase.
+- Imported links are checked against private networks on every redirect, size- and time-limited, and rate-limited per user. Only http(s) links can be saved or rendered as links (database constraint plus app check).
+- The production site sends a Content-Security-Policy; the extension builds its popup with DOM APIs, not HTML strings.
+- AI output is validated (allowed fields, date format, years that actually appear on the page) and only fills fields rules could not find.
+- Known limit: DNS rebinding between the address check and the fetch is not fully preventable inside an Edge Function.
